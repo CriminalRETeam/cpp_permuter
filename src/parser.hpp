@@ -53,6 +53,7 @@ struct Stmt {
 };
 
 struct Func {
+    bool c89 = false; // declaration rules for mutation passes
     std::string text; // the function from its (qualified) name to the closing brace
     std::vector<Token> toks;
     int paramOpen = -1, paramClose = -1;

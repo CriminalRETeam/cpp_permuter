@@ -202,6 +202,7 @@ void enumScopeBlock(const Func& f, const EmitFn& emit) {
             for (size_t q = i; q <= j; ++q)
                 if (k[q]->kind == SK::Case || k[q]->kind == SK::Default || k[q]->kind == SK::Label) ok = false;
             if (!ok || (i == 0 && j + 1 == k.size())) continue;
+            if (f.c89 && followedByDecl(*k[j])) continue;
             std::vector<const Stmt*> range;
             for (size_t q = i; q <= j; ++q) range.push_back(k[q].get());
             std::string ind = lineInd(f, k[i]->begin);
@@ -210,6 +211,7 @@ void enumScopeBlock(const Func& f, const EmitFn& emit) {
         // or take a plain nested block apart
         for (size_t i = 0; i < k.size(); ++i) {
             if (k[i]->kind != SK::Block || k[i]->kids.empty()) continue;
+            if (f.c89 && k[i]->kids.front()->kind == SK::Decl && (int)i > declarationEnd(*b)) continue;
             std::set<std::string> inner = declaredIn(f, *k[i]);
             bool clash = false;
             for (size_t q = 0; q < k.size(); ++q)
@@ -297,6 +299,11 @@ void enumLocalsToArray(const Func& f, const EmitFn& emit) {
                     if (s->decls[0].init == Declarator::Assign)
                         for (auto& n : names) selfRef |= !usesOf(f, n, s->decls[0].initBegin, s->decls[0].initEnd).empty();
                 if (selfRef) continue;
+                if (f.c89 && followedByDecl(*part.back()) &&
+                    std::any_of(part.begin(), part.end(), [](const Stmt* s) {
+                        return s->decls[0].init == Declarator::Assign;
+                    }))
+                    continue;
                 std::string arr = f.t(part[0]->decls[0].nameTok) + "_arr";
                 while (f.locals.count(arr)) arr += "_";
                 for (int reversed = 0; reversed < 2; ++reversed) {
@@ -538,9 +545,7 @@ namespace {
 
 void enumTempForExpr(const Func& f, const EmitFn& emit) {
     auto types = localTypes(f);
-    int n = 0;
-    std::string tmp = "tmp";
-    while (f.locals.count(tmp)) tmp = "tmp" + std::to_string(++n);
+    std::string tmp = freshName(f, "tmp");
     for (auto& site : exprSites(f)) {
         const Stmt& s = *site.stmt;
         if (!inBlock(s) || s.kind == SK::While || s.kind == SK::For || s.kind == SK::Do) continue;
@@ -567,13 +572,12 @@ void enumTempForExpr(const Func& f, const EmitFn& emit) {
         });
         for (auto& [x, type] : picks) {
             if (x->b == site.b && x->e == site.e && s.kind == SK::Expr) continue;
-            std::string decl = type + " " + tmp + " = " + exprText(f, *x) + ";";
-            int b = x->b, e = x->e, at = s.begin;
-            std::string name = tmp;
-            if (!emit([&f, b, e, at, decl, name]() {
+            std::string expr = exprText(f, *x);
+            int b = x->b, e = x->e;
+            if (!emit([&f, b, e, siteStmt = &s, type = type, expr, tmp]() {
                     Rewriter rw(f);
-                    rw.insertBefore(at, decl);
-                    rw.replace(b, e, name);
+                    rw.writeTemp(*siteStmt, type, tmp, expr);
+                    rw.replace(b, e, tmp);
                     return rw.apply();
                 }))
                 return;

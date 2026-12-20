@@ -146,6 +146,7 @@ void enumReuseLocal(const Func& f, const EmitFn& emit) {
             if (loop) continue;
             std::vector<int> buses = usesOf(f, B.name, B.s->end, B.s->parent->end);
             std::string init = initText(f, *B.s);
+            if (f.c89 && !init.empty() && followedByDecl(*B.s)) continue;
             const Stmt* bs = B.s;
             std::string an = A.name;
             if (!emit([&f, bs, buses, init, an]() {
@@ -183,15 +184,14 @@ void enumSplitLocal(const Func& f, const EmitFn& emit) {
             for (int u : after) bad |= loopOf(f, u) != loopOf(f, s->begin) && sharedLoop(f, u, s->begin, *A.s);
             if (bad) continue;
             std::string nn = A.name + "_2";
-            if (f.locals.count(nn)) continue;
+            if (freshName(f, nn) != nn) continue;
             const Declarator& d = A.s->decls[0];
             std::string decl = declTypeText(f, *A.s);
             for (int i = d.begin; i < d.nameTok; ++i) decl += f.t(i); // the declarator's '*'s
-            decl += " ";
-            std::string text = decl + nn + " = " + exprText(f, *x->kids[1]) + ";";
-            if (!emit([&f, s, after, text, nn]() {
+            std::string expr = exprText(f, *x->kids[1]);
+            if (!emit([&f, s, after, decl, expr, nn]() {
                     Rewriter rw(f);
-                    rw.replace(s->begin, s->end, text);
+                    rw.writeTemp(*s, decl, nn, expr, true);
                     for (int u : after) rw.replace(u, u + 1, nn);
                     return rw.apply();
                 }))

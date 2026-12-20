@@ -20,6 +20,10 @@ int exprPrec(const Func& f, const Expr& x);
 std::string paren(const std::string& s);
 std::string operandText(const Func& f, const Expr& x, int prec);
 int indexInParent(const Stmt& s);
+// An empty statement ends the declaration section in C89.
+int declarationEnd(const Stmt& block, bool skipEmpty = false);
+bool followedByDecl(const Stmt& s);
+std::string freshName(const Func& f, const std::string& base);
 const Stmt* singleStmt(const Stmt* s);
 std::string negate(const Func& f, int b, int e);
 

@@ -39,7 +39,7 @@ Finds a source permutation of one function that compiles to the target code.
   cpp_permuter --check-parse FILE... [--check-limit N]
 
 Required:
-  -s, --source FILE         .cpp file holding the function
+  -s, --source FILE         source file holding the function
   -f, --function NAME       function to permute, e.g. PedGroup::PromoteMemberToLeader_4C9680
   -c, --compile CMD         compile command. {src} is the candidate source, {obj} the
                             object to write, {dir} the candidate's directory and {root}
@@ -58,6 +58,7 @@ Scoring:
                             (for targets built from raw executable asm)
 
 Search:
+      --c89                 use C89 declaration placement for VC6 C (compile with /TC)
   -m, --mode MODE           random (default) or exhaustive
   -p, --passes LIST         passes to use (default: all), see --list-passes. Commas
                             separate passes, '+' combines them: "a+b" tries a, b and
@@ -137,6 +138,7 @@ struct Options {
     std::string source, function, compile, targetObj, symbol, targetSymbol, scoreCmd;
     std::string objdump = "llvm-objdump";
     bool ignoreRelocNames = false;
+    bool c89 = false;
     std::string mode = "random";
     std::vector<std::string> passes;
     int depth = 1;
@@ -211,6 +213,7 @@ bool applyOption(Options& o, const std::string& key, const std::string& val, boo
     if (key == "target-symbol") return need() && (o.targetSymbol = val, true);
     if (key == "score-cmd") return need() && (o.scoreCmd = val, true);
     if (key == "objdump") return need() && (o.objdump = val, true);
+    if (key == "c89") return o.c89 = true;
     if (key == "ignore-reloc-names") return o.ignoreRelocNames = true;
     if (key == "mode" || key == "m") return need() && (o.mode = val, true);
     if (key == "passes" || key == "p") return need() && (o.passes.push_back(val), true);
@@ -265,7 +268,7 @@ bool applyOption(Options& o, const std::string& key, const std::string& val, boo
 
 bool isFlag(const std::string& k) {
     static const std::set<std::string> flags = {
-        "ignore-reloc-names", "keep-going", "list-passes", "show-ast", "dry-run",
+        "c89", "ignore-reloc-names", "keep-going", "list-passes", "show-ast", "dry-run",
         "show-base-diff", "verbose", "v", "inline-callees", "list-regions", "check-parse", "show-timings", "list-definitions", "keep-ties", "base-only", "pass-examples", "resume", "extern-globals", "calling-conventions", "auto-method-aliases",
     };
     return flags.count(k) > 0;
@@ -568,6 +571,7 @@ std::string checkpointKey(const Options& o, const std::vector<std::string>& base
     for (auto& a : o.opAliases) k += a + ',';
     k += '\x01' + std::to_string(o.depth) + '\x01' + std::to_string(o.maxMutations) + '\x01' +
          std::to_string(o.keepProb) + '\x01';
+    if (o.c89) k += "c89\x01";
     for (auto& r : base) k += r + '\x01';
     char buf[17];
     std::snprintf(buf, sizeof buf, "%016llx", (unsigned long long)fnv64(k));
@@ -1104,6 +1108,7 @@ int checkParse(const Options& o) {
                 std::cout << "PARSE FAIL " << path << ": " << d.name << ": " << err << "\n";
                 continue;
             }
+            f->c89 = o.c89;
             forEachStmt(*f->body, [&](const Stmt& s) {
                 if (s.kind == SK::Other) {
                     others++;
@@ -1252,6 +1257,7 @@ int main(int argc, char** argv) {
         std::cerr << "error: " << err << "\n";
         return 2;
     }
+    for (auto& g : groups) g.c89 = o.c89;
     for (auto& w : o.weights) {
         size_t eq = w.find('=');
         bool found = false;

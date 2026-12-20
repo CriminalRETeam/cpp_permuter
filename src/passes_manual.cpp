@@ -82,13 +82,6 @@ namespace util {
 
 namespace {
 
-std::string freshName(const Func& f, const std::string& base) {
-    std::string n = base;
-    int i = 0;
-    while (f.locals.count(n)) n = base + std::to_string(++i);
-    return n;
-}
-
 bool isPointerType(const std::string& t) { return !t.empty() && t.back() == '*'; }
 
 bool isScalarType(const std::string& t) {
@@ -201,17 +194,15 @@ void enumCacheMember(const Func& f, const EmitFn& emit) {
         // 0: 'T name = path;'   1: 'T& name = path;'   2: 'T* name = &path;' (structs)
         for (int form = 0; form < 3; ++form) {
             if (form == 2 && !ptrOK) continue;
-            if (form == 1 && isPointerType(type)) continue;
+            if (form == 1 && (f.c89 || isPointerType(type))) continue;
+            std::string localType = type + (form == 1 ? "&" : form == 2 ? "*" : "");
+            std::string expr = form == 2 ? "&" + path : path;
             for (int all = 1; all >= 0; --all) {
                 if (!all && v.size() < 2) continue;
                 std::vector<MemberUse> sel(v.begin(), all ? v.end() : v.begin() + 1);
-                std::string decl = form == 0   ? type + " " + name + " = " + path + ";"
-                                   : form == 1 ? type + "& " + name + " = " + path + ";"
-                                               : type + "* " + name + " = &" + path + ";";
-                int atTok = at->begin;
-                if (!emit([&f, sel, decl, atTok, name, form]() {
+                if (!emit([&f, sel, localType, expr, at, name, form]() {
                         Rewriter rw(f);
-                        rw.insertBefore(atTok, decl);
+                        rw.writeTemp(*at, localType, name, expr);
                         for (auto& u : sel) {
                             if (form == 2 && u.e < (int)f.toks.size() && f.t(u.e) == ".")
                                 rw.replace(u.b, u.e + 1, name + "->");
@@ -229,6 +220,7 @@ void enumCacheMember(const Func& f, const EmitFn& emit) {
 // --- ref_local --------------------------------------------------------------------
 
 void enumRefLocal(const Func& f, const EmitFn& emit) {
+    if (f.c89) return;
     for (const Stmt* s : stmtsOfKind(f, SK::Decl)) {
         if (s->isStatic || s->decls.size() != 1) continue;
         const Declarator& d = s->decls[0];
@@ -323,15 +315,19 @@ void enumCondTemp(const Func& f, const EmitFn& emit) {
         int at = s->begin;
         // an 'else if' has no block to put the declaration in
         if (at > 0 && f.t(at - 1) == "else") continue;
-        for (const char* type : {"s32", "u8", "bool"}) {
-            std::string decl = std::string(type) + " " + name + " = " + c + ";";
-            if (!emit([&f, at, b, e, decl, name]() {
-                    Rewriter rw(f);
-                    rw.insertBefore(at, decl);
-                    rw.replace(b, e, name);
-                    return rw.apply();
-                }))
-                return;
+        auto offer = [&](const char* type, const std::string& expr) {
+            return emit([&f, s, b, e, type, expr, name]() {
+                Rewriter rw(f);
+                rw.writeTemp(*s, type, name, expr);
+                rw.replace(b, e, name);
+                return rw.apply();
+            });
+        };
+        if (f.c89) {
+            if (!offer("int", "!!(" + c + ")")) return;
+        } else {
+            for (const char* type : {"s32", "u8", "bool"})
+                if (!offer(type, c)) return;
         }
     }
 }
