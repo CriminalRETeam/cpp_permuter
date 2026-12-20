@@ -312,6 +312,31 @@ Disassembly of section .text:
     CHECK(guessSymbol(syms, "cfunc") == "_cfunc");
 }
 
+static void testBoundedEnumeration() {
+    int offered = 0;
+    int built = 0;
+    Pass probe{"probe", "", 1, [&](const Func&, const EmitFn& emit) {
+        for (int i = 0; i < 10; ++i) {
+            ++offered;
+            if (!emit([&, i]() {
+                ++built;
+                return "int f() { return " + std::to_string(i) + "; }";
+            })) break;
+        }
+    }, nullptr};
+    enumerateGroup(PassGroup{{&probe}}, "int f() { return -1; }",
+                   [](const std::string&) { return false; });
+    CHECK(offered == 1);
+    CHECK(built == 1);
+
+    // Some passes keep visiting statements even after emit returns false.
+    int count = 0;
+    enumerateGroup(PassGroup{{findPass("invert_if")}},
+                   "void f(int a) { if (a) x(); else y(); if (a) u(); else v(); }",
+                   [&](const std::string&) { ++count; return false; });
+    CHECK(count == 1);
+}
+
 static void testPassGroups() {
     std::vector<PassGroup> g;
     std::string err;
@@ -808,6 +833,7 @@ int main() {
     testLoopForm();
     testReassociate();
     testPassGroups();
+    testBoundedEnumeration();
     testLexerRoundTrip();
     testLocate();
     testParser();
