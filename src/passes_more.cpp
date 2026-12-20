@@ -712,6 +712,120 @@ void enumCastOperand(const Func& f, const EmitFn& emit) {
     });
 }
 
+// --- register_hint and volatile_hint -----------------------------------------------
+
+static void enumLocalHint(const Func& f, const EmitFn& emit, const std::string& hint) {
+    // Inline assembly can refer to a local without taking its address in C++.
+    for (const auto& t : f.toks)
+        if (t.text == "asm" || t.text == "_asm" || t.text == "__asm") return;
+
+    // Distinguish mask & x from &x, treating unparsed uses conservatively.
+    std::set<int> bitwise;
+    if (hasToken(f, *f.body, "&"))
+        forEachSiteExpr(f, [&](const ExprSite&, const std::shared_ptr<Expr>&, Expr& x) {
+            if (x.k == Expr::Binary && f.t(x.op) == "&") bitwise.insert(x.op);
+            return true;
+        });
+
+    for (auto* s : stmtsOfKind(f, SK::Decl)) {
+        if (!inBlock(*s)) continue;
+        int b = s->typeBegin, e = s->typeEnd;
+        if (f.t(b) == hint) ++b;
+        else if (f.t(e - 1) == hint) --e;
+        std::string type = f.tokText(b, e);
+        if (!isIntegerType(type)) continue;
+        if (b != s->typeBegin && !norm(f.toks[b].lead).empty()) continue;
+        if (e != s->typeEnd && !norm(f.toks[e].lead).empty()) continue;
+
+        // A shared specifier affects every declarator, including any pointers.
+        bool plain = true;
+        for (const auto& d : s->decls) {
+            if (d.begin != d.nameTok || d.isArray || d.init == Declarator::Paren) {
+                plain = false;
+                break;
+            }
+            for (int u : usesOf(f, f.t(d.nameTok), d.nameTok + 1, s->parent->end)) {
+                int i = u - 1;
+                while (f.t(i) == "(") --i;
+                if (f.t(i) == "&" && !bitwise.count(i)) plain = false;
+            }
+        }
+        if (!plain) continue;
+        if (b == s->typeBegin && e == s->typeEnd) type = hint + " " + type;
+        if (!emitReplace(f, emit, s->typeBegin, s->typeEnd, type)) return;
+    }
+}
+
+static void enumRegisterHint(const Func& f, const EmitFn& emit) {
+    enumLocalHint(f, emit, "register");
+}
+
+static void enumVolatileHint(const Func& f, const EmitFn& emit) {
+    enumLocalHint(f, emit, "volatile");
+}
+
+// --- comma_assign -----------------------------------------------------------------
+
+static void enumCommaAssign(const Func& f, const EmitFn& emit) {
+    auto types = localTypes(f);
+    // localTypes is keyed by name. Exclude shadowed names and check that
+    // each assignment is inside the scope of its declaration.
+    std::map<std::string, std::pair<int, int>> scopes;
+    for (auto& name : f.params) scopes[name] = {f.bodyOpen, f.bodyClose};
+    forEachStmt(*f.body, [&](const Stmt& s) {
+        // The parser leaves declarations in conditions and catch parameters
+        // out of s.decls. A declaration needs a type before its name, so
+        // the first token in for (a = 0; ...) still refers to the outer a.
+        for (int i = s.condOpen + 2; i < s.condClose; ++i)
+            if (f.t(i + 1) == "=" || f.t(i + 1) == "{" || f.t(i + 1) == ":") types.erase(f.t(i));
+        if (s.kind == SK::Try)
+            for (size_t j = 1; j < s.kids.size(); ++j)
+                for (int i = s.kids[j - 1]->end; i < s.kids[j]->begin; ++i) types.erase(f.t(i));
+        if (s.forInit)
+            for (auto& d : s.forInit->decls) types.erase(f.t(d.nameTok));
+        for (auto& d : s.decls) {
+            const auto& name = f.t(d.nameTok);
+            if (!inBlock(s) || scopes.count(name)) types.erase(name);
+            else scopes[name] = {s.end, s.parent->end};
+        }
+    });
+    auto simple = [&](const Expr& x) {
+        if (x.k != Expr::Assign || f.t(x.op) != "=") return false;
+        const Expr& lhs = *x.kids[0];
+        if (lhs.k != Expr::Primary || lhs.e != lhs.b + 1 || !f.isLocal(lhs.b)) return false;
+        auto it = types.find(f.t(lhs.b));
+        if (it == types.end() || !isIntegerType(it->second)) return false;
+        auto scope = scopes.find(it->first);
+        if (scope == scopes.end() || lhs.b < scope->second.first || lhs.b >= scope->second.second)
+            return false;
+        // Joining statements can extend the lifetime of a temporary across the second store.
+        bool call = false;
+        forEachExpr(*x.kids[1], [&](Expr& e) { if (e.k == Expr::Call) call = true; });
+        return !call;
+    };
+    auto separator = [&](int pos, const std::string& op, const std::string& space) {
+        // Preserve comments between the two assignments.
+        if (!norm(f.toks[pos + 1].lead).empty()) return emitReplace(f, emit, pos, pos + 1, op);
+        return emitReplace(f, emit, pos, pos + 2, op + space + f.t(pos + 1));
+    };
+    // Only direct children of a block: splitting an unbraced if or loop body
+    // would move the second assignment outside the control statement.
+    for (auto* block : blocksOf(f)) {
+        int previous = -1;
+        for (const auto& s : block->kids) {
+            auto x = s->kind == SK::Expr ? parseExpr(f, s->begin, s->end - 1) : nullptr;
+            if (x && simple(*x)) {
+                if (previous >= 0 && !separator(previous, ",", " ")) return;
+                previous = s->end - 1;
+            } else {
+                previous = -1;
+                if (x && x->k == Expr::Comma && simple(*x->kids[0]) && simple(*x->kids[1]) &&
+                    !separator(x->op, ";", f.indentOf(s->begin))) return;
+            }
+        }
+    }
+}
+
 void registerMorePasses(std::vector<Pass>& passes) {
     passes.push_back({"inequalities", "'x > 4' <-> 'x >= 5', 'x < 4' <-> 'x <= 3' (integer constants)", 6,
                       enumInequalities, nullptr});
@@ -752,6 +866,13 @@ void registerMorePasses(std::vector<Pass>& passes) {
                       "Cast an operand of '/ % >> < > + - * == ...' to an integer type, or drop or "
                       "change its cast: signed vs unsigned div, shifts, compares and byte maths",
                       6, enumCastOperand, nullptr});
+    passes.push_back({"register_hint", "Add or remove register on local integers for legacy compilers",
+                      2, enumRegisterHint, nullptr});
+    passes.push_back({"volatile_hint", "Add or remove volatile on local integers to vary loads and stores "
+                                      "(review changes to observable accesses)",
+                      2, enumVolatileHint, nullptr});
+    passes.push_back({"comma_assign", "'a = x; b = y;' <-> 'a = x, b = y;' for local integer assignments",
+                      3, enumCommaAssign, nullptr});
     passes.push_back({"remove_stmt", "Remove an expression statement", 2, enumRemoveStmt, nullptr});
 }
 

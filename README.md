@@ -127,7 +127,8 @@ cpp_permuter -s Ped.cpp -f Ped::Foo_123456 -c '...' --score-cmd '...' -j 4 -n 20
   `--op-alias`, `--depth`, `--max-mutations` and `--keep-prob`. `--resume` refuses a
   checkpoint whose key differs (the source changed, or other passes), since its numbering
   would mean different candidates. `-j`, `-n`, `--max-candidates` and the output options can
-  change between runs.
+  change between runs. When passes are enabled, the key uses the expanded list of passes.
+  Adding a pass invalidates older checkpoints that used the default list or `-p all`.
 - `-n` counts the compiles of this run; the totals carry over. `--max-candidates` counts
   from the start of the search. Output directories keep
   numbering after the earlier run's.
@@ -303,6 +304,9 @@ on an example function**, generated from the passes themselves
 | `temp_for_expr` | Compute a cast, a local or `*p` into a new local first (`u8 tmp = (u8)p->a; g(tmp);`). Types come from the declarations; also "copy through a local to get a spill" |
 | `named_op` | `a * b` and `a.Multiply_408680(b)`, `-a` and `a.Negate_4086A0()`, both ways, for the operators given with `--op-alias OP=NAME` (`neg` for unary minus). Calling the named out-of-line version decides whether VC6 inlines that use of the operator, which also changes what else it inlines (the inline budget) |
 | `cast_operand` | Cast an operand of `/ % >> < > <= >= + - * == !=` to `u32`, `s32`, `u16`, `s16`, `u8` or `s8`, or drop or change an integer cast there: `div` vs `idiv`, `shr` vs `sar`, `jb` vs `jl`, byte adds. Operands that are non-integer locals or calls are left alone |
+| `register_hint` | Add or remove `register` on local integers. Use with legacy targets such as VC6. C++17 removed this storage class |
+| `volatile_hint` | Add or remove `volatile` on local integers to vary loads and stores. Review the result carefully because this changes observable accesses |
+| `comma_assign` | Join two adjacent assignments to local integers with a comma, or split them back into statements in the same block |
 | `remove_stmt` | Remove an expression statement (low weight) |
 
 decomp-permuter passes left out because they rely on IDO behaviour that VC6 `/O2` folds
