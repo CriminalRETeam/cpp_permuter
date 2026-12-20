@@ -10,6 +10,7 @@
 #include "macros.hpp"
 #include "workspace.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -58,13 +59,16 @@ Scoring:
                             (for targets built from raw executable asm)
 
 Search:
-  -m, --mode MODE           random (default) or exhaustive
+  -m, --mode MODE           random (default), exhaustive or beam
   -p, --passes LIST         passes to use (default: all), see --list-passes. Commas
                             separate passes, '+' combines them: "a+b" tries a, b and
                             a then b. Can be given more than once
-      --depth N             exhaustive: chain up to N passes/combos (default 1)
+      --depth N             search levels (default 1 for exhaustive, 3 for beam)
+      --beam-width N        beam: retain up to N candidates per level (default 4)
+                            One pass per step on the target alone, no macros or resume
+      --beam-budget N       beam: try up to N compiles per level (default 48)
       --max-candidates N    exhaustive: stop after N candidates (default 200000)
-  -n, --iterations N        random: stop after N compiles (default: run until match/Ctrl-C)
+  -n, --iterations N        random/beam: stop after N candidate compiles (0 = no total cap)
       --max-mutations N     random: up to N passes/combos per candidate (default 3)
       --keep-prob P         random: start from the best candidate so far with
                             probability P, else from the base (default 0.5)
@@ -140,6 +144,9 @@ struct Options {
     std::string mode = "random";
     std::vector<std::string> passes;
     int depth = 1;
+    bool depthSet = false;
+    int beamWidth = 4;
+    long beamBudget = 48;
     long maxCandidates = 200000;
     long iterations = 0;
     int maxMutations = 3;
@@ -195,10 +202,9 @@ bool applyOption(Options& o, const std::string& key, const std::string& val, boo
     };
     auto num = [&](auto& dst) {
         if (!need()) return false;
-        try {
-            dst = (std::remove_reference_t<decltype(dst)>)std::stoll(val);
-        } catch (...) {
-            err = "--" + key + ": not a number: " + val;
+        std::istringstream input(val);
+        if (!(input >> dst) || !(input >> std::ws).eof()) {
+            err = "--" + key + ": invalid integer: " + val;
             return false;
         }
         return true;
@@ -214,7 +220,12 @@ bool applyOption(Options& o, const std::string& key, const std::string& val, boo
     if (key == "ignore-reloc-names") return o.ignoreRelocNames = true;
     if (key == "mode" || key == "m") return need() && (o.mode = val, true);
     if (key == "passes" || key == "p") return need() && (o.passes.push_back(val), true);
-    if (key == "depth") return num(o.depth);
+    if (key == "depth") {
+        o.depthSet = true;
+        return num(o.depth);
+    }
+    if (key == "beam-width") return num(o.beamWidth);
+    if (key == "beam-budget") return num(o.beamBudget);
     if (key == "max-candidates") return num(o.maxCandidates);
     if (key == "iterations" || key == "n") return num(o.iterations);
     if (key == "max-mutations") return num(o.maxMutations);
@@ -965,6 +976,120 @@ void enumerateCand(const Workspace& ws, const std::vector<PassGroup>& groups, co
     }
 }
 
+struct BeamNode {
+    Cand source;
+    std::string path;
+    long score = -1;
+};
+
+// Offer one edit from each parent and pass before taking more from a
+// prolific pass like reorder_saves. Only keep sources we will compile.
+std::vector<BeamNode> beamChildren(const std::vector<BeamNode>& parents,
+                                   const std::vector<PassGroup>& groups,
+                                   size_t limit, State& st) {
+    std::vector<BeamNode> children;
+    std::vector<std::unique_ptr<Func>> funcs;
+    for (auto& parent : parents) {
+        std::string err;
+        funcs.push_back(parseFunc(parent.source[0], err));
+    }
+
+    struct Stream {
+        size_t parent;
+        const Pass* pass;
+        size_t visited = 0;
+    };
+    std::vector<Stream> streams;
+    for (size_t i = 0; i < groups.size(); ++i) {
+        for (size_t p = 0; p < parents.size(); ++p) {
+            // Different parents get first pick from different passes.
+            auto& g = groups[(i + p) % groups.size()];
+            if (funcs[p] && g.weight() > 0) streams.push_back({p, g.passes.front()});
+        }
+    }
+
+    // Passes expose a callback, not an iterator. Revisit only streams that
+    // filled their quota, doubling it each round to bound the cost of replay.
+    for (size_t quota = 1; !streams.empty() && !gStop; quota *= 2) {
+        std::vector<Stream> more;
+        for (auto& stream : streams) {
+            size_t added = 0, skip = stream.visited;
+            auto& parent = parents[stream.parent];
+            stream.pass->enumerate(*funcs[stream.parent], [&](Mutation mutate) {
+                if (gStop || added == quota || children.size() == limit) return false;
+                if (skip) {
+                    --skip;
+                    return true;
+                }
+                ++stream.visited;
+                Cand c{mutate()};
+                if (c[0].empty()) return true;
+                gTimes.generated++;
+                if (!st.seen.insert(hashCand(c)).second) return true;
+                std::string path = parent.path;
+                if (!path.empty()) path += " -> ";
+                children.push_back({std::move(c), path + stream.pass->name});
+                ++added;
+                return added < quota && children.size() < limit;
+            });
+            if (gStop || children.size() == limit) return children;
+            if (added == quota) more.push_back(stream);
+        }
+        streams = std::move(more);
+    }
+    return children;
+}
+
+void runBeam(const Options& o, const Evaluator& ev, State& st, const std::vector<PassGroup>& groups) {
+    std::vector<BeamNode> parents{{ev.ws.base, "", st.baseScore}};
+    for (int level = 0; level < o.depth && !parents.empty() && !gStop; ++level) {
+        long limit = o.beamBudget;
+        if (o.iterations) limit = std::min(limit, o.iterations - st.compiles);
+        if (limit <= 0) break;
+        Stopwatch gen;
+        auto children = beamChildren(parents, groups, (size_t)limit, st);
+        gTimes.permute += gen.us();
+        if (children.empty()) break;
+
+        // Each worker owns a mirror. Consume scores in proposal order so
+        // scheduling cannot change the winner of a tie or the next level.
+        for (size_t start = 0; start < children.size() && !gStop; start += o.jobs) {
+            size_t count = std::min((size_t)o.jobs, children.size() - start);
+            struct Result {
+                std::string log;
+                std::vector<Insn> insns;
+            };
+            std::vector<Result> results(count);
+            auto evaluate = [&](size_t w) {
+                auto& node = children[start + w];
+                node.score = ev.eval((int)w, node.source, results[w].log, &results[w].insns);
+            };
+            std::vector<std::thread> workers;
+            for (size_t w = 1; w < count; ++w) workers.emplace_back(evaluate, w);
+            evaluate(0);
+            for (auto& worker : workers) worker.join();
+            for (size_t w = 0; w < count; ++w) {
+                auto& node = children[start + w];
+                if (node.score >= 0 && node.score < st.bestScore)
+                    std::cout << "beam improvement: " << node.path << "\n";
+                if (report(o, ev, st, node.source, node.score, results[w].insns, results[w].log))
+                    gStop = true;
+            }
+        }
+
+        // Rank this level independently of the global best. Even a worse
+        // intermediate program can lead to a match after the next edit.
+        children.erase(std::remove_if(children.begin(), children.end(),
+                                      [](const BeamNode& n) { return n.score < 0; }), children.end());
+        std::stable_sort(children.begin(), children.end(),
+                         [](const BeamNode& a, const BeamNode& b) { return a.score < b.score; });
+        if (children.size() > (size_t)o.beamWidth) children.resize(o.beamWidth);
+        parents = std::move(children);
+        std::cout << "beam depth " << level + 1 << ": " << parents.size() << " retained, "
+                  << st.compiles << " compiles so far, best " << st.bestScore << "\n" << std::flush;
+    }
+}
+
 int runExhaustive(const Options& o, const Evaluator& ev, State& st, const std::vector<PassGroup>& groups) {
     std::mutex qmu;
     std::condition_variable qcv;
@@ -1269,8 +1394,28 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    if (o.mode != "random" && o.mode != "exhaustive") {
-        std::cerr << "error: --mode must be random or exhaustive\n";
+    if (o.mode == "beam") {
+        if (!o.depthSet) o.depth = 3;
+        if (o.depth < 1 || o.beamWidth < 1 || o.beamBudget < 1 || o.iterations < 0) {
+            std::cerr << "error: beam needs positive depth, width and budget, and nonnegative -n\n";
+            return 2;
+        }
+        if (o.resume || o.dryRun || !o.also.empty() || o.inlineCallees || o.externGlobals || o.callingConventions) {
+            std::cerr << "error: beam searches the target alone and cannot resume or dry-run\n";
+            return 2;
+        }
+        if (std::none_of(groups.begin(), groups.end(), [](const PassGroup& g) { return g.weight() > 0; })) {
+            std::cerr << "error: beam needs at least one enabled pass\n";
+            return 2;
+        }
+        for (auto& g : groups) {
+            if (g.passes.size() != 1) {
+                std::cerr << "error: beam takes one pass per step. Use -p a,b and --depth 2 instead of -p a+b\n";
+                return 2;
+            }
+        }
+    } else if (o.mode != "random" && o.mode != "exhaustive") {
+        std::cerr << "error: --mode must be random, exhaustive or beam\n";
         return 2;
     }
 
@@ -1421,6 +1566,10 @@ int main(int argc, char** argv) {
         for (auto& r : ws.regions) std::cout << "  " << r.name << "  (" << r.file << ")\n";
         if (o.listRegions) return 0;
     }
+    if (o.mode == "beam" && hasMacros(ws)) {
+        std::cerr << "error: beam does not support PERM macros\n";
+        return 2;
+    }
     if (o.dryRun) return dryRun(o, ws, groups);
 
     if (o.compile.empty() || (o.targetObj.empty() && o.scoreCmd.empty())) {
@@ -1520,12 +1669,14 @@ int main(int argc, char** argv) {
             cleanup();
             return 0;
         }
-    } else {
+    } else if (o.mode != "beam") {
         std::cout << "seed: " << st.seed << " (resume with --resume, same options)\n";
     }
-    if (o.mode == "random") runRandom(o, ev, st, groups);
-    else runExhaustive(o, ev, st, groups);
-    {
+    if (o.mode == "beam") {
+        runBeam(o, ev, st, groups);
+    } else {
+        if (o.mode == "random") runRandom(o, ev, st, groups);
+        else runExhaustive(o, ev, st, groups);
         std::lock_guard<std::mutex> lk(st.mu);
         saveCheckpoint(o, st);
     }

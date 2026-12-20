@@ -70,6 +70,7 @@ cpp_permuter -s Source/PedGroup.cpp -f PedGroup::PromoteMemberToLeader_4C9680 \
 | `--op-alias OP=NAME` | for `named_op`: operator `OP` (`*`, `+`, ..., `neg`) also exists as the method `NAME`. Repeatable |
 | `--ignore-reloc-names` | compare relocated operands without their symbol names, and treat absolute addresses as symbols. Use this when the target came from raw exe asm |
 | `-m exhaustive` | try every candidate the selected passes and combos produce. `--depth N` chains N of them, `--max-candidates` caps the count |
+| `-m beam` | keep up to `--beam-width` candidates at each level, with `--beam-budget` compiles per level and `-n` across levels. See [Beam search](#beam-search) |
 | `-m random` | (default) apply 1..`--max-mutations` random passes or combos, starting from the base or from the best so far. Runs until a match, `-n` compiles, or Ctrl-C |
 | `-p a,b` | passes to use (default: all). `-p` can be repeated. `a+b` combines passes, see below |
 | `-j N` | parallel compiles |
@@ -103,9 +104,38 @@ Each improvement goes to `permuter_out/output-<score>-<n>/`:
 
 The exit status is 0 if a match was found and 3 if not.
 
+### Beam search
+
+Try beam search when a match may take several edits and compiling every combination
+would be too expensive. This example tries swapping operands and inverting conditions.
+
+```sh
+cpp_permuter -s Source/Example.cpp -f Sum -c './compile.sh {src} {obj}' -t target.obj \
+    -m beam -p swap_operands,invert_if --depth 3 --beam-width 4 --beam-budget 48 -j 2
+```
+
+Each candidate is one edit away from a source retained at the previous level.
+The search takes turns across parents and passes. It skips previously tried sources and
+keeps the lowest scores **on this level**, even when every edit made the score worse.
+The best score for the whole run still controls which improvements are saved.
+
+- `--depth` limits the number of levels (default 3 in beam mode).
+- `--beam-width` limits how many sources continue to the next level (default 4).
+- `--beam-budget` limits candidate compiles per level across all parents (default 48).
+  The defaults allow up to 144 candidate compiles. Use `-n` for a smaller total limit.
+  Failed compiles count against both limits. The base compile is separate.
+- Scores are processed in proposal order, so ties are resolved the same way with
+  one or several workers. Compiles already in flight can finish after a match.
+  The log shows the pass sequence for each improvement.
+
+Beam search works on the target function alone. Use comma-separated passes and
+`--depth` to chain edits. A weight of zero disables a pass. Positive weights have
+equal priority. Beam mode does not support `+` combos, `PERM_*` macros, additional
+regions, `--dry-run` or `--resume`.
+
 ### Resuming a run
 
-Every run keeps a checkpoint in its output directory (`checkpoint.txt`, `checkpoint_best.txt`
+Random and exhaustive searches keep a checkpoint in the output directory (`checkpoint.txt`, `checkpoint_best.txt`
 and `checkpoint_seen.txt`), written every couple of seconds and on exit, Ctrl-C included.
 Run again with the same options plus `--resume` to carry on where it stopped:
 
