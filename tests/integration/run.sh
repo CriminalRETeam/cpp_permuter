@@ -91,6 +91,23 @@ expect_no_match() {
     echo "ok:   $LABEL: no match, as expected"
 }
 
+# Compile both inputs as strict C89. A late declaration or an early call to
+# next() will fail compilation or miss the target, respectively.
+N=$((N + 1))
+LABEL="c89: cond_temp after a call"
+OUT="$WORK/out_$N"
+CFLAGS="-x c -std=c89 -pedantic-errors -Werror=declaration-after-statement --target=i686-pc-windows-msvc -O0"
+mkdir -p "$WORK/src_$N"
+cp "$HERE/c89/base/main.c" "$WORK/src_$N/"
+$CXX $CFLAGS -c "$HERE/c89/target/main.c" -o "$WORK/target.obj" || exit 1
+"$PERMUTER" --c89 -s "$WORK/src_$N/main.c" -f check -c "$CXX $CFLAGS -c {src} -o {obj}" \
+    -t "$WORK/target.obj" -m exhaustive -p cond_temp -o "$OUT" > "$WORK/log_$N" 2>&1
+RC=$?
+expect_match
+"$PERMUTER" --resume -s "$WORK/src_$N/main.c" -f check -c "$CXX $CFLAGS -c {src} -o {obj}" \
+    -t "$WORK/target.obj" -m exhaustive -p cond_temp -o "$OUT" >> "$WORK/log_$N" 2>&1
+grep -q 'different function, source or search options' "$WORK/log_$N" || fail "resumed without --c89"
+
 # --- var_reorder: four local saves in the wrong order -----------------------
 run var_reorder Group::Promote exhaustive -m exhaustive -p reorder_saves
 expect_exact_source

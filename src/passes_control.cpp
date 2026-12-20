@@ -332,7 +332,9 @@ void enumEarlyReturn(const Func& f, const EmitFn& emit) {
         if (s->kids.size() == 2 && thenJumps) {
             // drop the else
             const Stmt* el = s->kids[1].get();
-            std::string body = stmtsText(f, branchStmts(el), ind);
+            auto statements = branchStmts(el);
+            if (f.c89 && !statements.empty() && statements.front()->kind == SK::Decl) continue;
+            std::string body = stmtsText(f, statements, ind);
             if (el->kind == SK::Block && el->kids.empty()) body = "";
             const Stmt* sp = s;
             if (!emit([&f, sp, body]() {
@@ -406,6 +408,9 @@ void enumBranchDup(const Func& f, const EmitFn& emit) {
             if (!emitReplace(f, emit, s->begin, n->end, text)) return;
         }
         // the previous statement -> start of both branches
+        if (f.c89 && ((!th.empty() && th.front()->kind == SK::Decl) ||
+                      (!el.empty() && el.front()->kind == SK::Decl)))
+            continue;
         if (i > 0 && movable(sib[i - 1].get()) &&
             !conflictsRelaxed(effectsOfStmt(f, *sib[i - 1]), ce)) {
             const Stmt* p = sib[i - 1].get();
@@ -554,6 +559,7 @@ void enumLoopForm(const Func& f, const EmitFn& emit) {
         if (i <= 0 || body->kind != SK::Block || body->kids.empty()) continue;
         const Stmt* init = s->parent->kids[i - 1].get();
         const Stmt* step = body->kids.back().get();
+        if (f.c89 && init->kind == SK::Decl) continue;
         if ((init->kind != SK::Expr && init->kind != SK::Decl) || step->kind != SK::Expr) continue;
         if (hasToken(f, *body, "continue")) continue;
         Effects ie = effectsOfStmt(f, *init), se = effectsOfStmt(f, *step);

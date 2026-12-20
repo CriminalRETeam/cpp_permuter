@@ -358,10 +358,11 @@ void G::f(u8 idx)
 
 // Every variant of pass on src (one function named f) must contain all of want
 // somewhere; and the variants must all parse again.
-static std::vector<std::string> run(const std::string& src, const std::string& pass) {
+static std::vector<std::string> run(const std::string& src, const std::string& pass, bool c89 = false) {
     auto f = parse(src, "f");
     CHECK(f != nullptr);
     if (!f) return {};
+    f->c89 = c89;
     auto v = variants(*f, pass);
     for (auto& s : v) {
         std::string err;
@@ -377,6 +378,68 @@ static bool any(const std::vector<std::string>& v, std::initializer_list<const c
         if (all) return true;
     }
     return false;
+}
+
+static void testC89Declarations() {
+    const char* nested = R"(void f(int n)
+{
+    int x;
+    if (n)
+    {
+        int y;
+        for (; n; --n) work();
+        read(&x);
+        use(x, y);
+    }
+})";
+    auto sink = run(nested, "sink_decl", true);
+    CHECK(sink.size() == 1 && any(sink, {"int y;\n        int x;\n        for"}));
+    CHECK(any(run(nested, "sink_decl"), {"int x;\n        read(&x);"}));
+    CHECK(run("void f(void) { int x = next(); if (ok) { work(); use(x); } }", "sink_decl", true).empty());
+    CHECK(run("void f(void) { int x; while (ok) { use(x); x = next(); } }", "sink_decl", true).empty());
+    CHECK(run("int f(int k) { int x = 1; switch (k) { case 1: return x; default: return 0; } }",
+              "sink_decl", true).empty());
+    CHECK(run("int f(int k) { int x = 1; if (k) goto resume; { k++; resume: return x; } }",
+              "sink_decl", true).empty());
+    CHECK(run("void f(void) { int x = next(); int y; use(&y); }", "inline_local", true).empty());
+    CHECK(run("void f(int n) { if (n) return; else { int x; use(&x); } }", "early_return", true).empty());
+    CHECK(run("void f(int n) { work(); if (n) { int x; use(&x); } else other(); }", "branch_dup", true).empty());
+    CHECK(run("void f(void) { work(); if (1) { int x; use(&x); } }", "dead_wrap", true).empty());
+    CHECK(run("void f(void) { int x; work(); x = 1; }", "merge_decl", true).empty());
+    CHECK(any(run("void f(void) { int x; x = 1; }", "merge_decl", true), {"int x = 1;"}));
+    CHECK(run("void f(void) { int x; ; x = 1; }", "merge_decl", true).empty());
+
+    auto cond = run("void f(void) {\n    work();\n    if (next()) use();\n}", "cond_temp", true);
+    CHECK(cond.size() == 1 && any(cond, {"int cond;\n    work();\n    cond = !!(next());\n    if (cond)"}));
+    CHECK(any(run("void f(void) { if (next()) use(); }", "cond_temp", true), {"int cond = !!(next());"}));
+    auto temp = run("int f(int x) {\n    use(tmp);\n    return x + 1;\n}", "temp_for_expr", true);
+    CHECK(any(temp, {"int tmp1;\n    use(tmp);\n    tmp1 = x;\n    return tmp1 + 1;"}));
+    CHECK(any(run("void f(void) { int x = 1;\n    use(x);\n    x = 2;\n    use(x); }", "split_local", true),
+              {"int x_2;\n    use(x);\n    x_2 = 2;\n    use(x_2);"}));
+
+    CHECK(run("int f(int *p) { int x = *p; return x; }", "ref_local", true).empty());
+    setFieldTypes({{"val", "int"}});
+    auto cached = run("int f(P* p) {\n    work();\n    return p->val;\n}", "cache_member", true);
+    CHECK(cached.size() == 1 && any(cached, {"int cached;\n    work();\n    cached = p->val;\n    return cached;"}));
+    setFieldTypes({});
+
+    for (auto pass : {"move_stmt", "reorder_saves"}) {
+        const char* src = "void f(int y) { int x = 1; y = 2; }";
+        CHECK(!run(src, pass).empty());
+        CHECK(run(src, pass, true).empty());
+    }
+    CHECK(run("void f(void) { work(); { int x; use(x); } }", "scope_block", true).empty());
+    CHECK(run("void f(void) { { int x = 1; int y = x; use(y); } }", "hoist_decl", true).size() == 1);
+    auto loops = run("void f(void) { int i = 0; while (i < 5) { ++i; } }", "loop_form", true);
+    CHECK(!loops.empty() && !any(loops, {"for (int "}));
+
+    PassGroup group;
+    group.passes = {findPass("cond_temp")};
+    group.c89 = true;
+    Rng rng(1);
+    std::string result;
+    CHECK(randomGroupMutation(group, "f(void) { work(); if (next()) use(); }", rng, result));
+    CHECK(contains(result, "int cond;") && contains(result, "cond = !!(next());"));
 }
 
 static void testBoolReturn() {
@@ -780,6 +843,7 @@ static void testConventionRegions() {
 }
 
 int main() {
+    testC89Declarations();
     testExtraPasses();
     testPassDocs();
     testInequalities();

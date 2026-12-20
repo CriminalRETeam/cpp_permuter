@@ -48,6 +48,19 @@ void Rewriter::insertBefore(int tok, const std::string& stmtText) {
     prefix_[tok] += stmtText + f_.indentOf(tok);
 }
 
+void Rewriter::writeTemp(const Stmt& site, const std::string& type, const std::string& name,
+                         const std::string& expr, bool replaceSite) {
+    // Only the declaration can move past earlier statements. Evaluate at site.
+    std::string text = name + " = " + expr + ";";
+    int prefix = f_.c89 ? util::declarationEnd(*site.parent) : 0;
+    if (f_.c89 && util::indexInParent(site) > prefix)
+        insertBefore(site.parent->kids[prefix]->begin, type + " " + name + ";");
+    else
+        text = type + " " + text;
+    if (replaceSite) replace(site.begin, site.end, text);
+    else insertBefore(site.begin, text);
+}
+
 std::string Rewriter::apply() const {
     if (overlap_) return "";
     std::string out;
@@ -148,6 +161,35 @@ int indexInParent(const Stmt& s) {
     return -1;
 }
 
+int declarationEnd(const Stmt& block, bool skipEmpty) {
+    for (size_t i = 0; i < block.kids.size(); ++i) {
+        SK kind = block.kids[i]->kind;
+        if (kind != SK::Decl && !(skipEmpty && kind == SK::Empty)) return (int)i;
+    }
+    return (int)block.kids.size();
+}
+
+bool followedByDecl(const Stmt& s) {
+    const auto& kids = s.parent->kids;
+    size_t next = indexInParent(s) + 1;
+    return next < kids.size() && kids[next]->kind == SK::Decl;
+}
+
+std::string freshName(const Func& f, const std::string& base) {
+    auto taken = [&](const std::string& name) {
+        if (f.locals.count(name)) return true;
+        // A declaration at block entry could shadow an earlier use of a global.
+        if (f.c89)
+            for (auto& t : f.toks)
+                if (t.text == name) return true;
+        return false;
+    };
+    std::string name = base;
+    int i = 0;
+    while (taken(name)) name = base + std::to_string(++i);
+    return name;
+}
+
 // All orders of n items that keep every conflicting pair in its original order.
 void topoOrders(int n, const std::vector<std::vector<bool>>& conf, size_t cap,
                 std::vector<std::vector<int>>& out) {
@@ -231,6 +273,7 @@ std::vector<Run> saveRuns(const Func& f) {
         for (auto& k : b->kids) {
             Effects e = effectsOfStmt(f, *k);
             if (isSave(f, *k, e)) {
+                if (f.c89 && !cur.empty() && cur.back()->kind != k->kind) flush();
                 cur.push_back(k.get());
                 effs.push_back(e);
             } else {
@@ -323,6 +366,7 @@ void enumMoveStmt(const Func& f, const EmitFn& emit) {
             for (int dir = -1; dir <= 1; dir += 2) {
                 for (long j = (long)i + dir; j >= 0 && j < (long)n; j += dir) {
                     if (conflictsRelaxed(effs[i], effs[j]) || kids[j]->kind == SK::Empty) break;
+                    if (f.c89 && (kids[i]->kind == SK::Decl) != (kids[j]->kind == SK::Decl)) break;
                     // move i to position j
                     std::vector<int> order;
                     for (size_t k = 0; k < n; ++k)
@@ -371,6 +415,7 @@ void enumInlineLocal(const Func& f, const EmitFn& emit) {
         if (uses.empty()) {
             // dead local: drop it, keeping a call for its side effects
             bool keep = ie.call;
+            if (f.c89 && keep && followedByDecl(*s)) continue;
             if (!emit([&f, s, init, keep]() {
                     Rewriter rw(f);
                     if (keep) rw.replace(s->begin, s->end, init + ";");
@@ -458,13 +503,31 @@ void enumSinkDecl(const Func& f, const EmitFn& emit) {
         if (B != P && tp > di + 1) targets.push_back({P, tp});
         Effects ie = d.init == Declarator::None ? Effects{} : effectsOf(f, d.initBegin, d.initEnd);
         for (auto [blk, t] : targets) {
+            if (f.c89) {
+                int prefix = declarationEnd(*blk);
+                if (t > prefix && blk == P) continue;
+                t = std::min(t, prefix);
+            }
             const Stmt& item = *blk->kids[t];
             int at = item.begin;
+            // Inserting before a leading loop still puts the local outside that loop.
+            int scope = f.c89 ? blk->begin : at;
             if (d.init != Declarator::None) {
+                if (f.c89 && blk != P) {
+                    // A conditional can skip evaluation. A jump to a label can
+                    // reach a use without executing the initializer at all.
+                    if (ie.call || ie.memRead || ie.memWrite || !ie.writes.empty() || hasToken(f, *s, "volatile"))
+                        continue;
+                    bool label = false;
+                    forEachStmt(*blk, [&](const Stmt& k) {
+                        if (k.kind == SK::Case || k.kind == SK::Default || k.kind == SK::Label) label = true;
+                    });
+                    if (label) continue;
+                }
                 Effects between = effectsOf(f, s->end, at);
                 if (initBlocked(ie, between)) continue;
-                if (insideLoopNotContaining(f, at, *s)) continue;
-            } else if (insideLoopNotContaining(f, at, *s)) {
+                if (insideLoopNotContaining(f, scope, *s)) continue;
+            } else if (insideLoopNotContaining(f, scope, *s)) {
                 // only when the loop body starts by assigning it
                 if (!(item.kind == SK::Expr && item.begin == uses.front() && f.t(at + 1) == "="))
                     continue;
@@ -508,13 +571,6 @@ bool makeHoist(const Func& f, const Stmt& s, Hoist& h) {
     return true;
 }
 
-// First item of blk that isn't a declaration, or -1.
-int firstNonDecl(const Stmt& blk) {
-    for (size_t k = 0; k < blk.kids.size(); ++k)
-        if (blk.kids[k]->kind != SK::Decl && blk.kids[k]->kind != SK::Empty) return (int)k;
-    return -1;
-}
-
 void applyHoist(Rewriter& rw, const Hoist& h, int at) {
     if (h.leftover.empty()) rw.remove(h.s->begin, h.s->end);
     else rw.replace(h.s->begin, h.s->end, h.leftover);
@@ -527,12 +583,13 @@ void enumHoistDecl(const Func& f, const EmitFn& emit) {
         Hoist h;
         if (makeHoist(f, s, h)) hs.push_back(h);
     });
-    int topIdx = firstNonDecl(*f.body);
-    if (topIdx < 0) return;
+    int topIdx = declarationEnd(*f.body, !f.c89);
+    if (topIdx == (int)f.body->kids.size()) return;
     int topTok = f.body->kids[topIdx]->begin;
     std::vector<const Hoist*> toTop;
     for (auto& h : hs) {
         const Stmt* P = h.s->parent;
+        if (f.c89 && !h.leftover.empty() && followedByDecl(*h.s)) continue;
         bool inTopRun = P == f.body.get() && indexInParent(*h.s) < topIdx;
         if (!inTopRun) {
             toTop.push_back(&h);
@@ -544,8 +601,8 @@ void enumHoistDecl(const Func& f, const EmitFn& emit) {
                 return;
         }
         if (P != f.body.get()) {
-            int bi = firstNonDecl(*P);
-            if (bi >= 0 && indexInParent(*h.s) > bi) {
+            int bi = declarationEnd(*P, !f.c89);
+            if (indexInParent(*h.s) > bi) {
                 int at = P->kids[bi]->begin;
                 if (!emit([&f, h, at]() {
                         Rewriter rw(f);
@@ -586,6 +643,7 @@ void enumMergeDecl(const Func& f, const EmitFn& emit) {
             if (x.kind == SK::Expr && x.begin == uses[0]) A = &x;
         });
         if (!A || !A->parent || A->parent->kind != SK::Block) continue;
+        if (f.c89 && indexInParent(*A) > declarationEnd(*A->parent)) continue;
         if (uses.back() >= A->parent->end) continue;
         if (uses.size() > 1 && uses[1] < A->end) continue; // "x = x + 1"
         std::string text = declNoInit(f, *s, d) + " = " + f.tokText(A->begin + 2, A->end - 1) + ";";
@@ -983,6 +1041,7 @@ void enumerateGroup(const PassGroup& g, const std::string& text,
             std::string err;
             auto f = parseFunc(cur, err);
             if (!f) return;
+            f->c89 = g.c89;
             std::vector<std::string> outs;
             g.passes[j]->enumerate(*f, [&](Mutation m) {
                 std::string s = m();
@@ -1008,6 +1067,7 @@ bool randomGroupMutation(const PassGroup& g, const std::string& text, Rng& rng, 
         std::string err;
         auto f = parseFunc(cur, err);
         if (!f) break;
+        f->c89 = g.c89;
         std::string next;
         if (randomMutation(*p, *f, rng, next) && next != cur) cur = next;
     }

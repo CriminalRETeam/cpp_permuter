@@ -60,6 +60,7 @@ const std::map<std::string, std::string>& fieldTypes();
 struct PassGroup {
     std::vector<const Pass*> passes;
     int weightOverride = -1; // --weight
+    bool c89 = false;
     std::string name() const;
     int weight() const;
 };
@@ -87,6 +88,9 @@ public:
     void replace(int b, int e, const std::string& text);
     void remove(int b, int e); // also drops the line break before the range
     void insertBefore(int tok, const std::string& stmtText); // on its own line
+    // Insert a temporary before site, or replace site with its initialization.
+    void writeTemp(const Stmt& site, const std::string& type, const std::string& name,
+                   const std::string& expr, bool replaceSite = false);
     std::string apply() const; // empty if edits overlapped
 
 private:

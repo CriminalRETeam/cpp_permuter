@@ -61,7 +61,7 @@ cpp_permuter -s Source/PedGroup.cpp -f PedGroup::PromoteMemberToLeader_4C9680 \
 
 | option | meaning |
 |---|---|
-| `-s/--source` | the `.cpp` holding the function |
+| `-s/--source` | the source file holding the function |
 | `-f/--function` | `Class::Method`, `Method`, `Class::Class`, `Class::~Class` |
 | `-c/--compile` | compile command. `{src}` is the candidate source, `{obj}` the object it must write, `{dir}` the candidate's directory, `{root}` the mirror's root (see below) |
 | `-t/--target-obj` | object file holding the target code |
@@ -69,6 +69,7 @@ cpp_permuter -s Source/PedGroup.cpp -f PedGroup::PromoteMemberToLeader_4C9680 \
 | `--score-cmd` | score with your own command instead (`{obj}`, `{src}`). It must print the score (0 = match) as the last number in its output. The output is kept as `score_output.txt` with each improvement, so a scorer can print its own asm diff |
 | `--op-alias OP=NAME` | for `named_op`: operator `OP` (`*`, `+`, ..., `neg`) also exists as the method `NAME`. Repeatable |
 | `--ignore-reloc-names` | compare relocated operands without their symbol names, and treat absolute addresses as symbols. Use this when the target came from raw exe asm |
+| `--c89` | follow C89 declaration placement rules for VC6 C (see below) |
 | `-m exhaustive` | try every candidate the selected passes and combos produce. `--depth N` chains N of them, `--max-candidates` caps the count |
 | `-m random` | (default) apply 1..`--max-mutations` random passes or combos, starting from the base or from the best so far. Runs until a match, `-n` compiles, or Ctrl-C |
 | `-p a,b` | passes to use (default: all). `-p` can be repeated. `a+b` combines passes, see below |
@@ -102,6 +103,31 @@ Each improvement goes to `permuter_out/output-<score>-<n>/`:
 - `score_output.txt`: with `--score-cmd`, what the score command printed.
 
 The exit status is 0 if a match was found and 3 if not.
+
+### C89 declarations with VC6
+
+Use `--c89` when compiling as C (for example, with `cl /TC`). The flag changes the
+mutation passes. It leaves the compile command alone and defaults to off for every
+file extension, including `.c` files compiled as C++ with `/TP`.
+
+For example, `cond_temp` can turn `setup(); if (next()) use();` into
+
+```c
+int cond;
+setup();
+cond = !!(next());
+if (cond) use();
+```
+
+`cond_temp`, `temp_for_expr`, `cache_member` and `split_local` put the declaration
+before the first statement of the enclosing block. When the initialization fits
+there too, they keep it with the declaration. Otherwise the assignment stays at
+the chosen statement. `ref_local` and the reference form of `cache_member` are disabled.
+
+`sink_decl` can narrow a local's scope to a nested block even when the first use
+comes after a loop. `merge_decl` skips late assignments. Reordering passes keep
+declarations ahead of statements. These rules reduce invalid candidates. Other
+rewrites may still require project-specific types or C++ syntax.
 
 ### Resuming a run
 

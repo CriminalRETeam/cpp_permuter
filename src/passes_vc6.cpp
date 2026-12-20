@@ -382,6 +382,8 @@ void enumDeadWrap(const Func& f, const EmitFn& emit) {
             if (!inBlock(*w) || !isConstTrue(f, *w) || w->kids.size() != 1) continue;
             auto st = branchStmts(w->kids[0].get());
             if (st.empty()) continue;
+            if (f.c89 && st.front()->kind == SK::Decl && indexInParent(*w) > declarationEnd(*w->parent))
+                continue;
             if (k == SK::While && st.back()->kind != SK::Return && st.back()->kind != SK::Goto) continue;
             bool ok = true;
             if (k == SK::While)
