@@ -889,6 +889,75 @@ u32 f(s32 a, u8 b)
 
 (12 candidates in all for this function.)
 
+## `register_hint`
+
+Add or remove register on local integers for legacy compilers.
+
+```cpp
+int f(int x)
+{
+    int y = x + 1;
+    return y * y;
+}
+```
+
+becomes
+
+```cpp
+int f(int x)
+{
+    register int y = x + 1;
+    return y * y;
+}
+```
+
+## `volatile_hint`
+
+Add or remove volatile on local integers to vary loads and stores (review changes to observable accesses).
+
+```cpp
+int f(int x)
+{
+    volatile int y = x;
+    return y + y;
+}
+```
+
+becomes
+
+```cpp
+int f(int x)
+{
+    int y = x;
+    return y + y;
+}
+```
+
+## `comma_assign`
+
+'a = x; b = y;' <-> 'a = x, b = y;' for local integer assignments.
+
+```cpp
+int f(int x)
+{
+    int a, b;
+    a = x + 1;
+    b = a * 2;
+    return b;
+}
+```
+
+becomes
+
+```cpp
+int f(int x)
+{
+    int a, b;
+    a = x + 1, b = a * 2;
+    return b;
+}
+```
+
 ## `remove_stmt`
 
 Remove an expression statement.

@@ -216,6 +216,23 @@ const std::vector<Sample>& samples() {
 {
     return a / b;
 })", {0, 6}},
+        {"register_hint", R"(int f(int x)
+{
+    int y = x + 1;
+    return y * y;
+})", {0}},
+        {"volatile_hint", R"(int f(int x)
+{
+    volatile int y = x;
+    return y + y;
+})", {0}},
+        {"comma_assign", R"(int f(int x)
+{
+    int a, b;
+    a = x + 1;
+    b = a * 2;
+    return b;
+})", {0}},
         {"remove_stmt", R"(void f(Ped* p)
 {
     g();

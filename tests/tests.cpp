@@ -379,6 +379,50 @@ static bool any(const std::vector<std::string>& v, std::initializer_list<const c
     return false;
 }
 
+static void testLocalHints() {
+    for (std::string hint : {"register", "volatile"}) {
+        std::string pass = hint + "_hint";
+        auto v = run("int f(int x) { unsigned int a = x, b = 2; return a + b; }", pass);
+        CHECK(v.size() == 1);
+        CHECK(any(v, {(hint + " unsigned int a = x, b = 2;").c_str()}));
+        auto back = run("int f() { " + hint + " int a = 1; return a; }", pass);
+        CHECK(any(back, {"{ int a = 1;"}));
+        CHECK(run("void f() { static int a; extern int b; int* p; int buf[4]; Foo c; }", pass).empty());
+        CHECK(run("void f(int x) { int& r = x; int a, *p; }", pass).empty());
+        CHECK(run("void f() { int x; use(&x); }", pass).empty());
+        CHECK(run("int f(int x) { int mask = 3; return x & mask; }", pass).size() == 1);
+        CHECK(run("int f() { " + hint + " /* keep */ int x; return 0; }", pass).empty());
+        CHECK(run("void f() { int x, y; use(&(y)); }", pass).empty());
+        CHECK(run("void f() { int x; __asm { mov eax, x } }", pass).empty());
+    }
+    CHECK(any(run("void f() { int volatile a; }", "volatile_hint"), {"{ int a;"}));
+    CHECK(run("void f() { register int a; }", "volatile_hint").empty());
+    CHECK(run("void f() { volatile int a; }", "register_hint").empty());
+}
+
+static void testCommaAssign() {
+    auto v = run("void f(int x)\n{\n    int a, b;\n    a = x;\n    b = a + 1;\n}", "comma_assign");
+    CHECK(v.size() == 1 && any(v, {"a = x, b = a + 1;"}));
+    auto back = run("void f(int a, int b)\n{\n    a = 1, b = a;\n}", "comma_assign");
+    CHECK(any(back, {"a = 1;\n    b = a;"}));
+    CHECK(run("void f(int x) { x = 1; x = 2; x = 3; }", "comma_assign").size() == 2);
+    CHECK(any(run("void f(int x) { x = 1; /* keep */ x = 2; }", "comma_assign"),
+              {"x = 1, /* keep */ x = 2;"}));
+    CHECK(run("void f(int a, int b) { if (a) a = 1, b = 2; }", "comma_assign").empty());
+    CHECK(run("void f(int a, int b) { while (a) a = 0, b = 1; }", "comma_assign").empty());
+    CHECK(run("void f(int a, int b) { g(a = 1, b = 2); }", "comma_assign").empty());
+    CHECK(run("void f(int a) { a = 1; g = 2; a = 3; }", "comma_assign").empty());
+    CHECK(run("void f(int a) { a = 1; a += 2; }", "comma_assign").empty());
+    CHECK(run("void f(int a) { a = g(); a = 2; }", "comma_assign").empty());
+    CHECK(run("void f(Foo a, Foo b) { a = x; b = y; }", "comma_assign").empty());
+    CHECK(run("void f(int x, int a) { { Foo x; x = 0; a = 1; } }", "comma_assign").empty());
+    CHECK(run("void f(int a) { { int x; } x = 0; a = 1; }", "comma_assign").empty());
+    CHECK(run("void f(int a, int b) { if (Foo a = value) { a = 1; b = 2; } }", "comma_assign").empty());
+    CHECK(any(run("void f(int a, int b) { for (a = 0; a < 4; ++a) {} a = 1; b = 2; }", "comma_assign"),
+              {"a = 1, b = 2;"}));
+    CHECK(run("void f(int a, int b) { try {} catch (Foo& a) { a = 1; b = 2; } }", "comma_assign").empty());
+}
+
 static void testBoolReturn() {
     auto v = run("bool f(int a, int b)\n{\n    return a <= b;\n}\n", "bool_return");
     CHECK(any(v, {"if (a <= b)\n    {\n        return true;\n    }\n    return false;"}));
@@ -797,6 +841,8 @@ int main() {
     testMacros();
     testListDefinitions();
     testWorkspace();
+    testLocalHints();
+    testCommaAssign();
     testBoolReturn();
     testTernaryArg();
     testSwitchIf();
