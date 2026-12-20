@@ -313,9 +313,11 @@ Disassembly of section .text:
 }
 
 static void testBoundedEnumeration() {
+    int offered = 0;
     int built = 0;
     Pass probe{"probe", "", 1, [&](const Func&, const EmitFn& emit) {
         for (int i = 0; i < 10; ++i) {
+            ++offered;
             if (!emit([&, i]() {
                 ++built;
                 return "int f() { return " + std::to_string(i) + "; }";
@@ -324,6 +326,7 @@ static void testBoundedEnumeration() {
     }, nullptr};
     enumerateGroup(PassGroup{{&probe}}, "int f() { return -1; }",
                    [](const std::string&) { return false; });
+    CHECK(offered == 1);
     CHECK(built == 1);
 
     // Some passes keep visiting statements even after emit returns false.
