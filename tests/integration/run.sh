@@ -125,6 +125,40 @@ expect_match
 run ops Sum random -m random -p swap_operands,invert_if,flip_compare -n 400
 expect_match
 
+# --- beam: two steps, first with the object scorer, then a local minimum ---
+run ops Sum beam -m beam -p swap_operands,invert_if --depth 2
+expect_exact_source
+beam_score="sh \"$HERE/beam_score.sh\" {src}"
+run ops Sum greedy -m beam -p swap_operands,invert_if --depth 2 --beam-width 1 --score-cmd "$beam_score"
+expect_no_match
+grep -q 'best score 5 (base 10)' "$WORK/log_$N" || fail "expected the locally best edit"
+
+for jobs in 1 2; do
+    run ops Sum beam-width -m beam -p swap_operands,invert_if --depth 2 --beam-width 2 \
+        --score-cmd "$beam_score" -j "$jobs"
+    expect_exact_source
+    grep -q 'beam improvement: swap_operands -> invert_if' "$WORK/log_$N" || fail "unexpected tie break"
+    [ ! -e "$OUT/checkpoint.txt" ] || fail "unexpected beam checkpoint"
+done
+
+run ops Sum beam-budget -m beam -p swap_operands,invert_if --beam-budget 2 --depth 1
+expect_no_match
+grep -q 'after 2 compiles' "$WORK/log_$N" || fail "wrong per-level budget"
+# The second proposal fails to score. Its attempt still counts, and only
+# one compile remains at the third level, even with three workers.
+run ops Sum beam-limit -m beam -p swap_operands,invert_if --beam-budget 2 -n 5 -j 3 \
+    --score-cmd "$beam_score --budget"
+expect_no_match
+grep -q 'beam depth 1: 1 retained, 2 compiles' "$WORK/log_$N" || fail "failed edit survived"
+grep -q 'beam depth 2: 2 retained, 4 compiles' "$WORK/log_$N" || fail "wrong second level budget"
+grep -q 'after 5 compiles (1 failed)' "$WORK/log_$N" || fail "wrong total budget"
+
+for opt in --beam-width=0 --beam-width=-4294967295 --beam-budget=-1 --beam-budget=2.9 \
+           --iterations=0.1 --depth=0 --resume --dry-run --passes=none --passes=swap_operands+invert_if; do
+    run ops Sum "invalid beam $opt" -m beam "$opt"
+    [ "$RC" -eq 2 ] || fail "expected an option error"
+done
+
 # --- one case per pass ----------------------------------------------------------
 # chain_assign: at -O0 "a = b = 0;" is "b = 0; a = 0;", which move_stmt reaches too
 # bool_return: at clang -O0 the else/1-0 forms compile the same as the target's,
