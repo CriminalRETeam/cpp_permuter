@@ -985,8 +985,16 @@ void enumerateGroup(const PassGroup& g, const std::string& text,
             if (!f) return;
             std::vector<std::string> outs;
             g.passes[j]->enumerate(*f, [&](Mutation m) {
+                if (stop) return false;
                 std::string s = m();
-                if (!s.empty() && seen.insert(s).second) outs.push_back(std::move(s));
+                if (s.empty() || !seen.insert(s).second) return true;
+                // Emit the last pass directly so the caller can stop it early.
+                // Earlier passes must reserve all siblings in seen before recursion.
+                if (j + 1 == g.passes.size()) {
+                    stop = !emit(s);
+                    return !stop;
+                }
+                outs.push_back(std::move(s));
                 return true;
             });
             for (auto& s : outs) {
