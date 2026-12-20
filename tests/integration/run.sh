@@ -217,6 +217,19 @@ resume_check() {
 resume_check random -n 40
 resume_check exhaustive --max-candidates 30
 
+# Default, "all" and the explicit ordered list must describe the same search.
+N=$((N + 1))
+LABEL="resume: expanded pass list"
+passes=$("$PERMUTER" --list-passes | sed -n 's/^  \([a-z0-9_]*\)$/\1/p' | paste -sd, -)
+resume_all() {
+    "$PERMUTER" -s "$HERE/combo/base/main.cpp" -f Group::Swap -m exhaustive --max-candidates 1 \
+        -c "$COMPILE" --score-cmd "echo 1" -o "$WORK/all" "$@" > "$WORK/log_$N" 2>&1
+    [ "$?" -eq 3 ] || fail "expected an unmatched search with $*"
+}
+resume_all
+resume_all --resume -p all
+resume_all --resume -p "$passes"
+
 echo
 if [ "$FAILED" -ne 0 ]; then
     echo "$FAILED of $N integration runs failed"

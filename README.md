@@ -127,7 +127,8 @@ cpp_permuter -s Ped.cpp -f Ped::Foo_123456 -c '...' --score-cmd '...' -j 4 -n 20
   `--op-alias`, `--depth`, `--max-mutations` and `--keep-prob`. `--resume` refuses a
   checkpoint whose key differs (the source changed, or other passes), since its numbering
   would mean different candidates. `-j`, `-n`, `--max-candidates` and the output options can
-  change between runs.
+  change between runs. When passes are enabled, the key uses the expanded list of passes.
+  Adding a pass invalidates older checkpoints that used the default list or `-p all`.
 - `-n` counts the compiles of this run; the totals carry over. `--max-candidates` counts
   from the start of the search. Output directories keep
   numbering after the earlier run's.

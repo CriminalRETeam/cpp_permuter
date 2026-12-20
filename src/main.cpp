@@ -561,14 +561,20 @@ struct State {
 
 const char* const kRegionSep = "\n@@@cpp_permuter region@@@\n";
 
-std::string checkpointKey(const Options& o, const std::vector<std::string>& base) {
+std::string checkpointKey(const Options& o, const Workspace& ws, const std::vector<PassGroup>& groups) {
     std::string k = o.function + '\x01' + o.mode + '\x01';
-    for (auto& p : o.passes) k += p + ',';
+    // New passes change the numbering for both the default list and -p all.
+    // Keep the original key for macro-only searches and explicit pass lists.
+    if (ws.passesOn) {
+        for (auto& g : groups) k += g.name() + ',';
+    } else {
+        for (auto& p : o.passes) k += p + ',';
+    }
     for (auto& w : o.weights) k += w + ',';
     for (auto& a : o.opAliases) k += a + ',';
     k += '\x01' + std::to_string(o.depth) + '\x01' + std::to_string(o.maxMutations) + '\x01' +
          std::to_string(o.keepProb) + '\x01';
-    for (auto& r : base) k += r + '\x01';
+    for (auto& r : ws.base) k += r + '\x01';
     char buf[17];
     std::snprintf(buf, sizeof buf, "%016llx", (unsigned long long)fnv64(k));
     return buf;
@@ -1503,7 +1509,7 @@ int main(int argc, char** argv) {
         cleanup();
         return 0;
     }
-    st.key = checkpointKey(o, ws.base);
+    st.key = checkpointKey(o, ws, groups);
     st.seed = o.seedSet ? o.seed : (uint64_t)std::random_device{}();
     if (o.resume) {
         if (!loadCheckpoint(o, st, err)) {
